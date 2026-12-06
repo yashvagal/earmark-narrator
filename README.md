@@ -10,3 +10,7 @@ MP3 with LAME, and uploads the audio.
 - It runs when the app starts it (a book was queued), plus every 6 hours as a backup.
 
 Source of truth for `shared/speech.ts` and `shared/text.ts` is the private Earmark repo; copy changes here.
+
+## Map for agents
+
+Before changing a table, a page, a schedule, a webhook or a deploy setting, open [map/AGENTS.md](map/AGENTS.md): what each piece is, what a change hits, and what outside services point in.
