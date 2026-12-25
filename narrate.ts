@@ -3,7 +3,8 @@
 // uploads it. Auth is GitHub's OIDC token, so the workflow holds no secrets. Logs never print book text or titles.
 import { Mp3Encoder } from "@breezystack/lamejs";
 import { KokoroTTS } from "kokoro-js";
-import { episodeSegments, narrationSegments, type Segment } from "./shared/speech";
+import type { BookCast } from "./shared/cast";
+import { castSegments, episodeSegments, narrationSegments, type Segment } from "./shared/speech";
 import type { EpisodeContent } from "./shared/types";
 
 const BASE = (process.env.EARMARK_URL || "https://listen.studiko.app").replace(/\/$/, "");
@@ -45,7 +46,12 @@ interface Job {
   episode?: EpisodeContent;
   voice: string;
   voiceB: string;
+  /** The book's cast when character voices are on: dialogue is read in each character's voice. */
+  cast?: BookCast;
 }
+
+/** Read-along line: [start second, text, speaker or null, 1 if it starts a paragraph]. */
+type Mark = [number, string, string | null, 0 | 1];
 
 function toInt16(f: Float32Array): Int16Array {
   const out = new Int16Array(f.length);
@@ -80,7 +86,7 @@ async function render(
   tts: KokoroTTS,
   segments: Segment[],
   onOpening?: (mp3: Uint8Array, duration: number) => Promise<void>,
-): Promise<{ mp3: Uint8Array; duration: number }> {
+): Promise<{ mp3: Uint8Array; duration: number; marks: Mark[] }> {
   const encoder = new Mp3Encoder(1, SAMPLE_RATE, MP3_KBPS);
   const parts: Uint8Array[] = [];
   let samples = 0;
@@ -94,7 +100,9 @@ async function render(
   };
   encode(new Int16Array(Math.floor(SAMPLE_RATE * 0.25)));
   let openingSent = !onOpening;
+  const marks: Mark[] = [];
   for (const seg of segments) {
+    marks.push([Math.round((samples / SAMPLE_RATE) * 100) / 100, seg.text, seg.speaker ?? null, seg.para ? 1 : 0]);
     const out = await tts.generate(seg.text, { voice: seg.voice as never });
     encode(toInt16(trimSilence(out.audio as Float32Array)));
     encode(new Int16Array(Math.floor(SAMPLE_RATE * seg.pauseAfter)));
@@ -109,7 +117,7 @@ async function render(
   encode(new Int16Array(Math.floor(SAMPLE_RATE * 0.6)));
   const tail = encoder.flush();
   if (tail.length) parts.push(new Uint8Array(tail));
-  return { mp3: join(parts), duration: samples / SAMPLE_RATE };
+  return { mp3: join(parts), duration: samples / SAMPLE_RATE, marks };
 }
 
 async function main() {
@@ -124,18 +132,28 @@ async function main() {
     const t0 = Date.now();
     try {
       tts ??= await KokoroTTS.from_pretrained(MODEL_ID, { dtype: DTYPE, device: "cpu" });
-      const segments = job.kind === "episode" ? episodeSegments(job.episode!, job.voice, job.voiceB) : narrationSegments(job.title, job.text ?? "", job.voice);
+      const segments =
+        job.kind === "episode"
+          ? episodeSegments(job.episode!, job.voice, job.voiceB)
+          : job.cast
+            ? castSegments(job.title, job.text ?? "", job.voice, job.cast)
+            : narrationSegments(job.title, job.text ?? "", job.voice);
       const long = job.kind === "narration" && (job.text?.length ?? 0) >= OPENING_MIN_CHARS;
       const sendOpening = async (opening: Uint8Array, secs: number) => {
         const r = await call(`/runner/jobs/${job.id}/audio?partial=1&duration=${secs.toFixed(2)}`, { method: "PUT", body: opening, headers: { "content-type": "audio/mpeg" } });
         if (r.ok) console.log(`job ${job.id}: opening ready after ${Math.round((Date.now() - t0) / 1000)} s`);
       };
-      const { mp3, duration } = await render(tts, segments, long ? sendOpening : undefined);
+      const { mp3, duration, marks } = await render(tts, segments, long ? sendOpening : undefined);
       const up = await call(`/runner/jobs/${job.id}/audio?duration=${duration.toFixed(2)}`, { method: "PUT", body: mp3, headers: { "content-type": "audio/mpeg" } });
       if (!up.ok) throw new Error(`upload failed: ${up.status} ${(await up.text()).slice(0, 200)}`);
+      if (job.kind === "narration") {
+        // Read-along is a nice extra: a failed upload here never fails the chapter.
+        const m = await call(`/runner/jobs/${job.id}/marks`, { method: "PUT", body: JSON.stringify({ duration, marks }), headers: { "content-type": "application/json" } }).catch(() => null);
+        if (!m?.ok) console.log(`job ${job.id}: read-along not saved`);
+      }
       done++;
       failedInARow = 0;
-      console.log(`job ${job.id}: ${job.kind}, ${Math.round(duration)} s of audio in ${Math.round((Date.now() - t0) / 1000)} s`);
+      console.log(`job ${job.id}: ${job.kind}${job.cast ? " (cast)" : ""}, ${Math.round(duration)} s of audio in ${Math.round((Date.now() - t0) / 1000)} s`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // This repo is public, so its logs are too: the reason goes to the Worker, not the log.

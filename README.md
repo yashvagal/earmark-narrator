@@ -8,8 +8,10 @@ MP3 with LAME, and uploads the audio.
   from this repo's `narrate.yml` on `main`. Forks can't claim anything.
 - Books, text and audio never touch this repo, and the logs print no titles or text.
 - It runs when the app starts it (a book was queued), plus every 6 hours as a backup.
+- When a book has character voices switched on, dialogue is read in each character's voice (`shared/cast.ts`), and
+  after each chapter it reports when every line starts so the app can show read-along text.
 
-Source of truth for `shared/speech.ts` and `shared/text.ts` is the private Earmark repo; copy changes here.
+Source of truth for `shared/speech.ts`, `shared/cast.ts` and `shared/text.ts` is the private Earmark repo; copy changes here.
 
 ## Map for agents
 
