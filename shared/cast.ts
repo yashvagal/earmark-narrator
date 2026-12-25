@@ -44,7 +44,8 @@ function cap(s: string): string {
 const SAY =
   "said|says|asked|asks|replied|replies|answered|answers|whispered|shouted|cried|called|muttered|murmured|added|continued|exclaimed|began|repeated|snapped|laughed|sighed|explained|insisted|demanded|yelled|screamed|growled|breathed|returned|observed|remarked|interrupted|agreed|protested|retorted|admitted|declared|suggested|told|went on|groaned|hissed|stammered|mumbled|pleaded|urged|warned|announced|wondered|thought|spoke|called out";
 const TITLES = "Mr|Mrs|Ms|Miss|Dr|Sir|Lady|Lord|Captain|Professor|Aunt|Uncle|Madame|Monsieur|Mister|Mistress|Father|Mother|Sister|Brother|Prince|Princess|King|Queen|Colonel|Major|Count|Countess";
-const NAME = `(?:(?:${TITLES})\\.?\\s+)?[A-Z][a-z'’\\-]+(?:\\s+[A-Z][a-z'’\\-]+)?`;
+// "the Hatter" and "the March Hare" count too: an optional "the", a title, then up to three capitalised words.
+const NAME = `(?:[Tt]he\\s+)?(?:(?:${TITLES})\\.?\\s+)?[A-Z][a-z'’\\-]+(?:\\s+[A-Z][a-z'’\\-]+){0,2}`;
 const NOT_NAMES = new Set(
   "however besides indeed meanwhile yet though although upon do did does is are was were have has had can could will would shall should may might must let come go look dear good poor oh ah why sure certainly perhaps instead nay aye he she i it they we you the a an but and then so there this that his her what why how when where yes no oh well now one some all if as at in on of to for with not my your our their its who which here after before while just still even only once again perhaps maybe nobody somebody everyone someone something nothing chapter part book".split(
     " ",
@@ -72,6 +73,7 @@ const AFTER_SAY_NAME = new RegExp(`^[\\s,;:—–-]*(?:${SAY})\\s+(${NAME})`);
 const AFTER_NAME_SAY = new RegExp(`^[\\s,;:—–-]*(${NAME})\\s+(?:[a-z]+ly\\s+)?(?:${SAY})\\b`);
 const BEFORE_NAME_SAY = new RegExp(`(${NAME})\\s+(?:[a-z]+ly\\s+)?(?:${SAY})\\b[^.!?"“”]*[,:—–-]?\\s*$`);
 const AFTER_SAY_PRONOUN = new RegExp(`^[\\s,;:—–-]*(?:(?:${SAY})\\s+(he|she)|(he|she)\\s+(?:[a-z]+ly\\s+)?(?:${SAY}))\\b`, "i");
+const AFTER_THEY = new RegExp(`^[\\s,;:—–-]*(?:(?:${SAY})(?:\\s+out)?\\s+(?:they|we|all|everyone|both)|(?:they|we|all|everyone|both)\\s+(?:[a-z]+ly\\s+)?(?:${SAY}))\\b`, "i");
 const LEAD_NAME = new RegExp(`^\\s*(${NAME})\\b`);
 
 function bareName(name: string): string {
@@ -97,12 +99,13 @@ export function sameCharacter(a: string, b: string): boolean {
 }
 
 function cleanName(raw: string): string | null {
-  const name = raw.replace(/[’']s$/, "").trim();
-  const words = name.split(/\s+/);
+  let words = raw.replace(/[’']s$/, "").trim().split(/\s+/);
+  if (words.length > 1 && /^the$/i.test(words[0])) words = words.slice(1);
   if (NOT_NAMES.has(words[0].toLowerCase())) return null;
-  // "Harry Then" or "Ron But": keep only the first word when the second is a common word.
-  if (words.length > 1 && NOT_NAMES.has(words[1].toLowerCase())) return words[0];
-  return name;
+  // "Harry Then" or "Ron But": stop at the first common word.
+  const cut = words.findIndex((w, i) => i > 0 && NOT_NAMES.has(w.toLowerCase()));
+  if (cut > 0) words = words.slice(0, cut);
+  return words.join(" ");
 }
 
 function titleGender(name: string): Gender {
@@ -178,6 +181,16 @@ function attribute(spans: Span[], state: CastState): Attribution {
   return {};
 }
 
+/** A quote's own tag, when it has one: a name ("said Ann"), or a group ("they cried") that no one voice should take. */
+function ownTag(spans: Span[], i: number): { name?: string; group?: boolean } {
+  const narr = (k: number) => (spans[k] && !spans[k].quote ? spans[k].text : "");
+  const after = narr(i + 1);
+  const m = after.match(AFTER_SAY_NAME) ?? after.match(AFTER_NAME_SAY) ?? narr(i - 1).match(BEFORE_NAME_SAY);
+  const name = m ? cleanName(m[1]) : null;
+  if (name) return { name };
+  return AFTER_THEY.test(after) ? { group: true } : {};
+}
+
 function leadName(spans: Span[]): string | undefined {
   if (spans[0].quote) return undefined;
   const lead = spans[0].text.match(LEAD_NAME);
@@ -207,7 +220,13 @@ export function analyzeParagraph(paragraph: string, state: CastState): { spans: 
   const a = hasQuote ? attribute(spans, state) : {};
   if (a.speaker) {
     const speaker = a.speaker;
-    for (const s of spans) if (s.quote) s.speaker = speaker;
+    // Each quote keeps its own tag when it has one ("No room!" they cried. "Plenty!" said Alice.); the rest are the
+    // paragraph's speaker.
+    spans.forEach((s, i) => {
+      if (!s.quote) return;
+      const own = ownTag(spans, i);
+      s.speaker = own.name ?? (own.group ? undefined : speaker);
+    });
     state.recent = [speaker, ...state.recent.filter((n) => !sameCharacter(n, speaker))].slice(0, 4);
     // he or she in the tag, or in the paragraph's own narration, tells us more about who this is.
     const narration = spans.filter((s) => !s.quote).map((s) => s.text).join(" ");
