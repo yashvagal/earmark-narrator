@@ -3,7 +3,7 @@
 // uploads it. Auth is GitHub's OIDC token, so the workflow holds no secrets. Logs never print book text or titles.
 import { Mp3Encoder } from "@breezystack/lamejs";
 import { KokoroTTS } from "kokoro-js";
-import type { BookCast } from "./shared/cast";
+import { applyPronunciations, type BookCast, type Pronunciation } from "./shared/cast";
 import { castSegments, episodeSegments, narrationSegments, type Segment } from "./shared/speech";
 import type { EpisodeContent } from "./shared/types";
 
@@ -48,6 +48,8 @@ interface Job {
   voiceB: string;
   /** The book's cast when character voices are on: dialogue is read in each character's voice. */
   cast?: BookCast;
+  /** Sound-alike spellings for names the voice gets wrong (applies with or without the cast). */
+  pronounce?: Pronunciation[];
 }
 
 /** Read-along line: [start second, text, speaker or null, 1 if it starts a paragraph]. */
@@ -86,6 +88,7 @@ async function render(
   tts: KokoroTTS,
   segments: Segment[],
   onOpening?: (mp3: Uint8Array, duration: number) => Promise<void>,
+  pronounce?: Pronunciation[],
 ): Promise<{ mp3: Uint8Array; duration: number; marks: Mark[] }> {
   const encoder = new Mp3Encoder(1, SAMPLE_RATE, MP3_KBPS);
   const parts: Uint8Array[] = [];
@@ -103,7 +106,7 @@ async function render(
   const marks: Mark[] = [];
   for (const seg of segments) {
     marks.push([Math.round((samples / SAMPLE_RATE) * 100) / 100, seg.text, seg.speaker ?? null, seg.para ? 1 : 0]);
-    const out = await tts.generate(seg.text, { voice: seg.voice as never });
+    const out = await tts.generate(applyPronunciations(seg.text, pronounce), { voice: seg.voice as never });
     encode(toInt16(trimSilence(out.audio as Float32Array)));
     encode(new Int16Array(Math.floor(SAMPLE_RATE * seg.pauseAfter)));
     if (!openingSent && samples / SAMPLE_RATE >= OPENING_SEC) {
@@ -143,7 +146,7 @@ async function main() {
         const r = await call(`/runner/jobs/${job.id}/audio?partial=1&duration=${secs.toFixed(2)}`, { method: "PUT", body: opening, headers: { "content-type": "audio/mpeg" } });
         if (r.ok) console.log(`job ${job.id}: opening ready after ${Math.round((Date.now() - t0) / 1000)} s`);
       };
-      const { mp3, duration, marks } = await render(tts, segments, long ? sendOpening : undefined);
+      const { mp3, duration, marks } = await render(tts, segments, long ? sendOpening : undefined, job.pronounce);
       const up = await call(`/runner/jobs/${job.id}/audio?duration=${duration.toFixed(2)}`, { method: "PUT", body: mp3, headers: { "content-type": "audio/mpeg" } });
       if (!up.ok) throw new Error(`upload failed: ${up.status} ${(await up.text()).slice(0, 200)}`);
       if (job.kind === "narration") {

@@ -26,6 +26,31 @@ export interface BookCast {
   femaleVoice: string;
   maleVoice: string;
   otherVoice: string;
+  /** How to say names the voice gets wrong, as sound-alike spellings ("Siobhan" -> "shi-vawn"). Used even with the cast off. */
+  pronounce?: Pronunciation[];
+}
+
+export interface Pronunciation {
+  word: string;
+  say: string;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Swaps each listed word for its sound-alike spelling before the voice reads it (whole words, any case, keeping a
+ * possessive "'s"). The text shown in read-along stays as the book has it.
+ */
+export function applyPronunciations(text: string, list: Pronunciation[] | undefined): string {
+  if (!list?.length) return text;
+  let out = text;
+  // Longest first, so "Kaer Vhaldris" wins over "Kaer".
+  for (const { word, say } of [...list].sort((a, b) => b.word.length - a.word.length)) {
+    if (!word.trim() || !say.trim()) continue;
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(word.trim())}(?![\\p{L}\\p{N}])`, "giu");
+    out = out.replace(re, say.trim());
+  }
+  return out;
 }
 
 const FEMALE_VOICES = ["af_bella", "bf_emma", "af_nicole", "af_sarah", "bf_isabella", "af_sky", "af_nova", "bf_alice", "af_river", "bf_lily", "af_jessica", "af_kore", "af_aoede", "af_alloy"];
@@ -337,11 +362,18 @@ export function cleanCast(input: unknown): BookCast | null {
           lines: Math.max(0, Math.min(1e6, Math.round(Number(m.lines) || 0))),
         }))
     : [];
+  const pronounce = Array.isArray(c.pronounce)
+    ? c.pronounce
+        .filter((x): x is Pronunciation => !!x && typeof x.word === "string" && typeof x.say === "string" && !!x.word.trim() && !!x.say.trim())
+        .slice(0, 100)
+        .map((x) => ({ word: x.word.trim().slice(0, 60), say: x.say.trim().replace(/[<>[\]{}]/g, "").slice(0, 80) }))
+    : [];
   return {
     enabled: c.enabled !== false,
     members,
     femaleVoice: voice(c.femaleVoice, "bf_lily"),
     maleVoice: voice(c.maleVoice, "am_fenrir"),
     otherVoice: voice(c.otherVoice, "am_puck"),
+    ...(pronounce.length ? { pronounce } : {}),
   };
 }
